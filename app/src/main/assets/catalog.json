@@ -22,11 +22,11 @@
     },
     {
       "id": "photoeditor",
-      "name": "Photo Editor by Alex",
+      "name": "Edit by Alex",
       "tagline": "Offline photo editor with layers, grading, cutouts and background removal.",
       "description": "Offline photo editor with background removal, colour grading, layers, crop, text, drawing and cutouts. Kotlin and Jetpack Compose, no account and no upload — the photos never leave the device.",
       "section": "APP",
-      "repo": "shahzadp/PhotoEditorbyAlex",
+      "repo": "shahzadp/Edit-by-Alex",
       "package": "com.alex.photoeditor",
       "assetPattern": "^app-release\\.apk$",
       "version": "1.0",

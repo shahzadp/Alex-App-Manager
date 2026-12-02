@@ -29,7 +29,7 @@ with no connection. Eight entries — seven installable APKs and the portfolio P
 | App | Package | Section | Pinned release |
 |---|---|---|---|
 | Recorder by Alex | `com.alex.cam` | Apps | v1.0 |
-| Photo Editor by Alex | `com.alex.photoeditor` | Apps | v1.0 |
+| Edit by Alex | `com.alex.photoeditor` | Apps | v1.0 |
 | Alex Store | `io.github.shahzadp.alex_store` | Apps | v1.2.3 |
 | Alexyomi | `xyz.jmir.tachiyomi.mi` | Apps | v0.19.3 |
 | 4 Games by Alex | `com.example.artgallery` | Games | v1.37 (`horizon` asset) |

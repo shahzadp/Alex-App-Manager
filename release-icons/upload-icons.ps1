@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repos = @(
     'Recorder-by-Alex',
-    'PhotoEditorbyAlex',
+    'Edit-by-Alex',
     '4GamesbyAlex',
     'Project-Alice-Android-by-Alex',
     'DoL-by-Alex',
