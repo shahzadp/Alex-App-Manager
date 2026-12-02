@@ -1,20 +1,33 @@
 ﻿import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
+import java.util.Properties
 
-// Release signing is optional: pass -PALEX_APPS_STORE_PASSWORD (and optionally
-// -PALEX_APPS_KEY_PASSWORD / -PALEX_APPS_KEYSTORE / -PALEX_APPS_KEY_ALIAS) or set
-// the matching environment variables. Nothing secret is stored in the repo.
-val releaseKeystoreFile = (findProperty("ALEX_APPS_KEYSTORE") as String?)
-    ?: System.getenv("ALEX_APPS_KEYSTORE")
+// Release signing is optional and no secret is ever stored in the repo.
+//
+// Resolution order for each value: -P property, environment variable, then the
+// local secrets file (default D:/dev/BuildTools/alex-app-manager-secrets.properties,
+// override with -PALEX_APPS_SECRET_FILE). That file is outside the repository so
+// a password typed once keeps working without being committed.
+val secretFile: Properties? = run {
+    val path = (findProperty("ALEX_APPS_SECRET_FILE") as String?)
+        ?: System.getenv("ALEX_APPS_SECRET_FILE")
+        ?: "D:/dev/BuildTools/alex-app-manager-secrets.properties"
+    val file = File(path)
+    if (!file.isFile) return@run null
+    Properties().apply { file.inputStream().use { load(it) } }
+}
+
+fun secret(key: String): String? {
+    (findProperty(key) as String?)?.let { return it }
+    System.getenv(key)?.let { return it }
+    return secretFile?.getProperty(key)?.takeIf { it.isNotBlank() }
+}
+
+val releaseKeystoreFile = secret("ALEX_APPS_KEYSTORE")
     ?: File(rootDir, "alex-app-manager.jks").absolutePath
-val releaseKeyAlias = (findProperty("ALEX_APPS_KEY_ALIAS") as String?)
-    ?: System.getenv("ALEX_APPS_KEY_ALIAS")
-    ?: "alex-app-manager"
-val releaseStorePassword = (findProperty("ALEX_APPS_STORE_PASSWORD") as String?)
-    ?: System.getenv("ALEX_APPS_STORE_PASSWORD")
-val releaseKeyPassword = (findProperty("ALEX_APPS_KEY_PASSWORD") as String?)
-    ?: System.getenv("ALEX_APPS_KEY_PASSWORD")
-    ?: releaseStorePassword
+val releaseKeyAlias = secret("ALEX_APPS_KEY_ALIAS") ?: "alex-app-manager"
+val releaseStorePassword = secret("ALEX_APPS_STORE_PASSWORD")
+val releaseKeyPassword = secret("ALEX_APPS_KEY_PASSWORD") ?: releaseStorePassword
 val releaseSigningReady = !releaseStorePassword.isNullOrEmpty() && File(releaseKeystoreFile).isFile
 
 plugins {
@@ -30,8 +43,8 @@ android {
         applicationId = "io.github.shahzadp.appmanager"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.2.11"
+        versionCode = 14
+        versionName = "0.3.0"
 
         vectorDrawables.useSupportLibrary = true
     }

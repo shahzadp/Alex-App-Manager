@@ -2,6 +2,7 @@
 
 package io.github.shahzadp.appmanager.ui.library
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -68,8 +69,13 @@ fun AppCard(
             },
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(
+            Modifier
+                .padding(16.dp)
+                .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIcon(item = row.item, size = 58.dp)
                 Spacer(Modifier.width(14.dp))

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.shahzadp.appmanager.AlexApps
+import io.github.shahzadp.appmanager.R
 import io.github.shahzadp.appmanager.data.CatalogItem
 import io.github.shahzadp.appmanager.install.InstallState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -193,7 +194,7 @@ fun FilterPill(
             if (icon != null) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp), tint = content)
             }
-            Text(label, style = MaterialTheme.typography.labelLarge, color = content)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1)
         }
     }
 }
@@ -331,6 +332,16 @@ fun DownloadProgress(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val caption = when {
+                    state.bytesPerSecond == 0L && state.received == 0L ->
+                        "Starting a foreground download…"
+                    else -> "Runs in the background · safe to leave the app"
+                }
+                Text(
+                    text = caption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
             }
             Spacer(Modifier.width(6.dp))
             IconButton(onClick = onCancel) {
@@ -411,7 +422,7 @@ fun EmptyState(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(io.github.shahzadp.appmanager.R.drawable.ic_sparkle),
+                    painter = painterResource(R.drawable.ic_sparkle),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
@@ -424,6 +435,38 @@ fun EmptyState(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+fun SectionHeader(
+    title: String,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.width(8.dp))
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
     }

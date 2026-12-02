@@ -22,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -38,8 +39,7 @@ import io.github.shahzadp.appmanager.ui.LibraryState
 import io.github.shahzadp.appmanager.ui.components.EmptyState
 import io.github.shahzadp.appmanager.ui.components.ErrorBanner
 import io.github.shahzadp.appmanager.ui.components.FilterPill
-import io.github.shahzadp.appmanager.ui.components.HeroBanner
-
+import io.github.shahzadp.appmanager.ui.components.SectionHeader
 enum class LibraryFilter(val label: String) {
     ALL("All"),
     APPS("Apps"),
@@ -88,16 +88,6 @@ fun LibraryScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (!updatesOnly) {
-                item(key = "hero") {
-                    HeroBanner(
-                        installed = state.installedCount,
-                        updates = state.updateCount,
-                        total = state.rows.size,
-                    )
-                }
-            }
-
             if (state.error != null) {
                 item(key = "error") {
                     ErrorBanner(
@@ -143,14 +133,38 @@ fun LibraryScreen(
                 }
             }
 
-            items(items = rows, key = { it.item.id }) { row ->
-                AppCard(
-                    row = row,
-                    onOpenDetails = { onOpen(row) },
-                    onAction = { onAction(row) },
-                    onCancel = { onCancel(row) },
-                    onPermission = onPermission,
-                )
+            if (!updatesOnly && filter == LibraryFilter.ALL) {
+                Section.entries.forEach { section ->
+                    val sectionRows = rows.filter { it.item.section == section }
+                    if (sectionRows.isEmpty()) return@forEach
+                    item(key = "section-${section.name}") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            SectionHeader(title = section.label, count = sectionRows.size)
+                        }
+                    }
+                    items(items = sectionRows, key = { it.item.id }) { row ->
+                        AppCard(
+                            row = row,
+                            onOpenDetails = { onOpen(row) },
+                            onAction = { onAction(row) },
+                            onCancel = { onCancel(row) },
+                            onPermission = onPermission,
+                        )
+                    }
+                }
+            } else {
+                items(items = rows, key = { it.item.id }) { row ->
+                    AppCard(
+                        row = row,
+                        onOpenDetails = { onOpen(row) },
+                        onAction = { onAction(row) },
+                        onCancel = { onCancel(row) },
+                        onPermission = onPermission,
+                    )
+                }
             }
 
             if (rows.isEmpty()) {

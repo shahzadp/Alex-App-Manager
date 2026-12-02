@@ -1,6 +1,12 @@
 package io.github.shahzadp.appmanager.ui
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.shahzadp.appmanager.AlexApps
@@ -179,6 +185,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         installed.value = container.installed.snapshot(items)
     }
 
+    fun refreshInstallPermission() {
+        container.installs.onInstallPermissionChanged()
+    }
+
+    fun refreshPermissionState() {
+        refreshInstallPermission()
+    }
+
+    fun launchInstallConfirmation(appId: String): Boolean =
+        container.installs.launchInstallConfirmation(appId)
+
     fun install(item: CatalogItem) {
         val release = releases.value[item.id] ?: container.releases.pinned(item)
         container.installs.install(item, release)
@@ -204,6 +221,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openPermissionSettings() = container.installs.openInstallPermissionSettings()
 
+    /** Battery optimisation is an OS-level exemption that also permits background FGS starts. */
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val app = getApplication<Application>()
+        val power = app.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return power.isIgnoringBatteryOptimizations(app.packageName)
+    }
+
+    fun openBatteryOptimizationSettings() {
+        val app = getApplication<Application>()
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${app.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { app.startActivity(intent) }
+    }
+
+    fun openNotificationSettings() {
+        val app = getApplication<Application>()
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:${app.packageName}"))
+        }
+        runCatching { app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
     fun setTheme(mode: ThemeMode) {
         container.prefs.themeMode = mode
         theme.value = mode
@@ -221,6 +268,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissError() {
         refreshError.value = null
+    }
+
+    fun postMessage(message: String) {
+        viewModelScope.launch { container.installs.messages.emit(message) }
     }
 
     private companion object {

@@ -15,5 +15,5 @@ class AppContainer(context: Context) {
     val installed = InstalledApps(context)
     val releases = ReleaseRepository(context)
     val icons = IconRepository(context)
-    val installs = InstallController(context, installed, icons)
+    val installs = InstallController(context, installed, icons, catalog, releases)
 }

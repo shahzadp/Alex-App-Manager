@@ -59,12 +59,32 @@ Installing an update through the manager caches the icon the same way. The
 ready to attach to its GitHub release (`./release-icons/upload-icons.ps1` runs
 the upload using the GitHub CLI). No manual icon edits are needed after that.
 
+## Downloads survive the background
+
+A download runs in `install/ForegroundDownloadService`, not in a coroutine tied
+to the activity:
+
+- **Android 15+** targets API 36 and declares `dataSync|specialUse`. The
+  `specialUse` type is not subject to the six-hour-per-day `dataSync` cap that
+  Android 15 introduced, so a slow download is not cut off.
+- A `PARTIAL_WAKE_LOCK` and a `WIFI_MODE_FULL_HIGH_PERF` `WifiLock` keep the CPU
+  and radio awake; both are released when the last download finishes.
+- Every two seconds the byte count is written to `DownloadCheckpointStore`.
+  `START_STICKY` resumes after a process kill, and the next launch resumes
+  through an HTTP `Range` request rather than starting over.
+- The service is started from a foreground activity (the only time Android 12+
+  guarantees a start is allowed), posts an ongoing progress notification with
+  Cancel / "Keep awake" actions, and requests `POST_NOTIFICATIONS` once.
+- If Android still refuses to start the service, the controller falls back to the
+  original in-process download so the install never hard-fails.
+
 ## How the install flow works
 
 1. **Resolve** the latest release and pick the APK matching the catalogue's
-   asset pattern (`assetPattern`) or the first `.apk` asset.
-2. **Download** to app-private storage (`filesDir/apks`) with progress and
-   speed updates. Cancelling deletes the partial file.
+   asset pattern (`assetPattern`).
+2. **Download** in the foreground service to app-private storage
+   (`filesDir/apks`) with progress and speed updates. Cancelling deletes the
+   partial file.
 3. **Verify** before touching the installer:
    - the archive parses and its package name matches the catalogue;
    - the version code is newer than the installed copy;
@@ -109,6 +129,8 @@ Key files:
 - `ui/AppViewModel.kt` — combines releases, installed apps and install state
   into `LibraryState`.
 - `install/InstallController.kt` — the download/verify/install pipeline.
+- `install/ForegroundDownloadService.kt` — the resumable foreground download
+  service (wake locks, checkpointing, Android 15+ service-type handling).
 - `ui/theme/Theme.kt` — Material 3 Expressive theme with dynamic colour on
   Android 12+ and hand-built fallback schemes.
 
@@ -153,9 +175,8 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
 Covered: numeric version comparison / tag prefixes (`VersionsTest`) and
-markdown cleanup plus byte formatting (`FormatTest`). Lint runs clean; the
-remaining warnings are dependency-version suggestions and one Compose
-deprecation.
+markdown cleanup plus byte formatting (`FormatTest`). Lint runs clean apart from
+dependency-version suggestions and one Compose deprecation.
 
 ## Release signing
 
@@ -166,20 +187,36 @@ gitignored and never committed. It lives in the project root:
 alex-app-manager.jks   (PKCS12, alias `alex-app-manager`, created 2026-11-08)
 ```
 
-Its password was generated randomly and shown once at creation. If it is lost, the
-keystore cannot be reused to update a published app — keep it somewhere safe.
+Its password was generated randomly and shown once at creation. It is now kept
+in `D:\dev\BuildTools\alex-app-manager-secrets.properties`, outside the repo, so
+releases build without re-entering it. If that file is lost, the keystore cannot
+be reused to update a published app — keep a copy somewhere safe.
+Signing is optional; without a password `:app:assembleRelease` produces an
+unsigned APK that can still be sideloaded onto a device for testing.
 
-Build a signed release APK by passing the password as a Gradle property (it is
-read at configuration time and never committed):
+Build a signed release APK. The password is read automatically from a local
+secrets file that lives **outside** the repository:
 
-```powershell
-.\gradlew.bat :app:assembleRelease -PALEX_APPS_STORE_PASSWORD='<password>'
+```
+D:\dev\BuildTools\alex-app-manager-secrets.properties
 ```
 
-Optional overrides: `-PALEX_APPS_KEYSTORE=...`, `-PALEX_APPS_KEY_ALIAS=...`,
-`-PALEX_APPS_KEY_PASSWORD=...`. Environment variables with the same names also
-work. If no password is provided, `:app:assembleRelease` prints a notice and
-produces an unsigned APK.
+so a plain build is enough — no flags, no re-typing:
+
+```powershell
+.\gradlew.bat :app:assembleRelease
+```
+
+Resolution order for every signing value is `-P` property → environment variable
+→ that secrets file (override its path with `-PALEX_APPS_SECRET_FILE=...`). The
+file holds `ALEX_APPS_STORE_PASSWORD`, `ALEX_APPS_KEY_ALIAS` and
+`ALEX_APPS_KEYSTORE`; the key password falls back to the store password.
+Optional overrides still work: `-PALEX_APPS_KEYSTORE=...`,
+`-PALEX_APPS_KEY_ALIAS=...`, `-PALEX_APPS_KEY_PASSWORD=...`. If no password can be
+found, `:app:assembleRelease` prints a notice and produces an unsigned APK.
+
+The output is `app/build/outputs/apk/release/app-release.apk`, signed with
+`CN=Alexander the OK, OU=Alex App Manager, O=shahzadp`.
 
 > Updates must be signed with the same key as the installed build. The manager
 > refuses an update whose certificate differs and tells the user to uninstall
@@ -193,6 +230,12 @@ produces an unsigned APK.
 | `ACCESS_NETWORK_STATE` | not essential today; kept for connectivity reporting |
 | `REQUEST_INSTALL_PACKAGES` | hand downloaded APKs to the system installer |
 | `REQUEST_DELETE_PACKAGES` | ask the system to uninstall a managed app (the system still asks the user to confirm) |
+| `FOREGROUND_SERVICE` | keep an APK download running when the app is not visible |
+| `FOREGROUND_SERVICE_DATA_SYNC` | the pre-Android-14 foreground service type |
+| `FOREGROUND_SERVICE_SPECIAL_USE` | Android 14+ type used instead of `dataSync`, so Android 15's six-hour cap does not apply |
+| `POST_NOTIFICATIONS` | show download progress in the notification shade |
+| `WAKE_LOCK` | hold a partial wake lock for the duration of a download |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | let the user exempt the app from Doze for very long downloads |
 
 Package visibility is scoped with a `<queries>` list for the six known packages
 plus launcher intents, so no broad `QUERY_ALL_PACKAGES` permission is needed.

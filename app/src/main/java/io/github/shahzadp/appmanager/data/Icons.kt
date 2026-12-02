@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import io.github.shahzadp.appmanager.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -162,7 +163,7 @@ class IconRepository(private val context: Context) {
                 connectTimeout = 20_000
                 readTimeout = 45_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "AlexApps/0.2.8 (+https://github.com/shahzadp)")
+                setRequestProperty("User-Agent", "AlexApps/${BuildConfig.VERSION_NAME} (+https://github.com/shahzadp)")
             }
             if (connection.responseCode !in 200..299) {
                 error("Download failed (HTTP ${connection.responseCode}).")

@@ -77,6 +77,7 @@ fun DetailScreen(
     onUninstall: () -> Unit,
     onPermission: () -> Unit,
     onOpenExternal: (String) -> Unit,
+    onLaunchConfirmation: () -> Unit,
 ) {
     val item = row.item
     val accent = Color(item.accent)
@@ -170,6 +171,7 @@ fun DetailScreen(
                     onOpen = onOpen,
                     onPermission = onPermission,
                     onOpenExternal = onOpenExternal,
+                    onLaunchConfirmation = onLaunchConfirmation,
                 )
             }
 
@@ -317,6 +319,7 @@ private fun ActionCard(
     onOpen: () -> Unit,
     onPermission: () -> Unit,
     onOpenExternal: (String) -> Unit,
+    onLaunchConfirmation: () -> Unit,
 ) {
     val item = row.item
     val size = row.release.apk(item)?.size ?: item.pinnedSize
@@ -339,9 +342,11 @@ private fun ActionCard(
 
                 InstallState.Verifying -> BusyRow("Checking the APK's package and signature…")
 
-                InstallState.Installing -> BusyRow(
-                    "Finish in the system installer. Android will ask you to confirm.",
-                )
+                InstallState.Installing -> {
+                    BusyRow("Finish in the system installer. Android will ask you to confirm.")
+                    Spacer(Modifier.height(12.dp))
+                    FilledTonalButton(onClick = onLaunchConfirmation) { Text("Open system installer") }
+                }
 
                 is InstallState.NeedsPermission -> {
                     Text(
