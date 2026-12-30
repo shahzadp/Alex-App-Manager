@@ -10,7 +10,8 @@ $repos = @(
     '4GamesbyAlex',
     'Project-Alice-Android-by-Alex',
     'DoL-by-Alex',
-    'alex-store-app'
+    'alex-store-app',
+    'Alexyomi'
 )
 $name = 'ic_launcher_icon.png'
 foreach ($repo in $repos) {
