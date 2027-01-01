@@ -242,12 +242,13 @@ plus launcher intents, so no broad `QUERY_ALL_PACKAGES` permission is needed.
 
 ## Notes and limits
 
-- GitHub's unauthenticated REST API allows 60 requests an hour. The manager
-  doesn't spend that budget on routine checks: version detection uses each
-  repository's public `releases.atom` feed, which isn't billed, and the
-  `releases/latest` API is only called when the feed shows a tag change.
-  Steady-state hourly usage is effectively zero; cached values remain the
-  fallback if GitHub is unreachable.
+- The manager makes **zero calls to `api.github.com`** during release checks,
+  so GitHub's 60-request/hour unauthenticated REST limit can never interrupt
+  it. Version detection uses each repository's public `releases.atom` feed,
+  asset names come from the free `releases/expanded_assets/<tag>` HTML fragment
+  (so renamed APK assets never force an API call), and sizes come from a HEAD
+  on the CDN download URL. Checks are cached for 15 minutes, with a 15-minute
+  cooldown and cached/pinned fallback if github.com is unreachable or throttles.
 - The catalogue is static by design. Adding an app means editing
   `assets/catalog.json` (and adding its icon to `res/drawable-nodpi`).
 - The portfolio opens in the external browser. Installing it, and caching it for

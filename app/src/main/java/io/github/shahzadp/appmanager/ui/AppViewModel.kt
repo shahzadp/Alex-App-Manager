@@ -276,10 +276,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         /**
-         * RSS probes are free of the REST API budget, so the gate is only here to
-         * avoid spamming the network listener when the user constantly bounces in
-         * and out. A small TTL keeps the UI effectively live.
+         * Checks use github.com's Atom feed, expanded-assets fragment and HEAD,
+         * never the API. A 15-minute TTL keeps the UI current without hammering
+         * GitHub on every screen open; pull-to-refresh still forces a check.
          */
-        const val CACHE_TTL_MS = 60 * 1000L
+        const val CACHE_TTL_MS = 15 * 60 * 1000L
     }
 }

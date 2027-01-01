@@ -88,108 +88,87 @@ class ReleaseRepository(context: Context) {
         prefs.getLong(lastFetchKey(item.id), 0L)
 
     /**
-     * Probes GitHub for a new release. The `releases.atom` feed carries the
-     * same information but doesn't count against the unauthenticated REST
-     * budget, so routine checks cost nothing even when the API limit is spent.
-     * Only a tag change (or feed trouble) triggers a single `releases/latest`
-     * REST call per changed app; when even that is unavailable, the cached
-     * catalogue stays authoritative.
+     * Probes GitHub without ever touching api.github.com. The unauthenticated REST
+     * API allows only 60 requests an hour, which a seven-app catalogue exhausts
+     * quickly if even one repository falls back to `releases/latest`.
+     *
+     * Routine checks use three unmetered github.com endpoints instead:
+     *  1. `releases.atom` provides the current tag and release notes.
+     *  2. `releases/expanded_assets/<tag>` lists the real APK filenames, so a
+     *     renamed asset (e.g. `…-horizon.apk` -> `app-release.apk`) never forces
+     *     an API call.
+     *  3. A HEAD on the CDN download URL gives the true APK size.
+     *
+     * If github.com is unavailable or throttles, cached (or pinned) versions stay
+     * authoritative and a short cooldown prevents retry storms.
      */
     suspend fun fetch(item: CatalogItem): FetchOutcome = withContext(Dispatchers.IO) {
         val repo = item.repo ?: return@withContext FetchOutcome.Failed("This entry is not hosted on GitHub.")
+        if (isCoolingDown()) return@withContext FetchOutcome.Unchanged(cached(item) ?: pinned(item))
 
-        val probe = runCatching { probeRss(item) }.getOrNull()
-        if (probe != null) {
-            val cachedNow = cached(item)
-            prefs.edit().putLong(lastFetchKey(item.id), System.currentTimeMillis()).apply()
-            val asset = probe.assets.firstOrNull()
-            val headSize = asset?.url?.let { headAsset(it) }
-            return@withContext when {
-                // Same version: re-derive URL and true size even when the tag
-                // didn't move; this heals a catalogue/build mismatch without the API.
-                cachedNow != null && cachedNow.tag == probe.tag -> {
-                    val cachedAsset = cachedNow.apk(item)
-                    if (asset != null && headSize != null && headSize > 0 &&
-                        (cachedAsset == null ||
-                            cachedAsset.size != headSize ||
-                            cachedAsset.url != asset.url)
-                    ) {
-                        val fixed = probe.copy(assets = listOf(asset.copy(size = headSize)))
-                        store(item, fixed, null)
-                        FetchOutcome.Updated(fixed)
-                    } else {
-                        FetchOutcome.Unchanged(cachedNow)
-                    }
-                }
-
-                // New version: trust HEAD to establish the real asset before
-                // advertising it; if HEAD can't decide, let the API answer.
-                headSize != null && asset != null -> {
-                    val size = if (headSize > 0) headSize else 0L // 0 = size unknown
-                    val fixed = probe.copy(assets = listOf(asset.copy(size = size)))
-                    store(item, fixed, null)
-                    FetchOutcome.Updated(fixed)
-                }
-
-                else -> fetchViaApi(item)
-            }
+        val probe = probeRss(item)
+        if (probe == null) {
+            markChecked(item)
+            return@withContext FetchOutcome.Unchanged(cached(item) ?: pinned(item))
         }
+        markChecked(item)
 
-        // RSS unavailable or unparseable: fall back to one REST call per app.
-        fetchViaApi(item)
+        val cachedNow = cached(item)
+        val asset = discoverAsset(item, probe.tag)
+        when {
+            cachedNow != null && cachedNow.tag == probe.tag -> {
+                val cachedAsset = cachedNow.apk(item)
+                if (asset != null && (
+                    cachedAsset == null ||
+                        cachedAsset.size != asset.size ||
+                        cachedAsset.url != asset.url
+                    )
+                ) {
+                    val fixed = probe.copy(assets = listOf(asset))
+                    store(item, fixed)
+                    FetchOutcome.Updated(fixed)
+                } else {
+                    FetchOutcome.Unchanged(cachedNow)
+                }
+            }
+
+            asset != null -> {
+                val fixed = probe.copy(assets = listOf(asset))
+                store(item, fixed)
+                FetchOutcome.Updated(fixed)
+            }
+
+            else -> FetchOutcome.Unchanged(cachedNow ?: pinned(item))
+        }
     }
 
-    /** Authoritative version check via the REST API (used only when RSS can't do it). */
-    private suspend fun fetchViaApi(item: CatalogItem): FetchOutcome = withContext(Dispatchers.IO) {
-        val repo = item.repo ?: return@withContext FetchOutcome.Failed("This entry is not hosted on GitHub.")
-        var connection: HttpURLConnection? = null
-        try {
-            connection = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection()
-                as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-                setRequestProperty("User-Agent", "AlexApps/${BuildConfig.VERSION_NAME} (+https://github.com/shahzadp)")
-                prefs.getString(etagKey(item.id), null)?.let { setRequestProperty("If-None-Match", it) }
-            }
-
-            when (val code = connection.responseCode) {
-                200 -> {
-                    val body = connection.inputStream.bufferedReader().use { it.readText() }
-                    val release = parseRelease(JSONObject(body), item)
-                    store(item, release, connection.getHeaderField("ETag"))
-                    FetchOutcome.Updated(release)
-                }
-
-                304 -> FetchOutcome.Unchanged(cached(item) ?: pinned(item))
-
-                403, 429 -> {
-                    val remaining = connection.getHeaderField("X-RateLimit-Remaining")
-                    val message = if (remaining == "0" || code == 429) {
-                        "GitHub's unauthenticated limit is used up (60 requests an hour). Cached versions are still available."
-                    } else {
-                        "GitHub refused the request ($code)."
-                    }
-                    FetchOutcome.Failed(message)
-                }
-
-                404 -> FetchOutcome.Failed("No published release for $repo yet.")
-
-                else -> FetchOutcome.Failed("GitHub answered $code.")
-            }
-        } catch (throwable: Throwable) {
-            FetchOutcome.Failed(throwable.message ?: "Could not reach GitHub.")
-        } finally {
-            connection?.disconnect()
+    /** Atom gives the tag; expanded assets + HEAD give the real APK and its size. */
+    private fun discoverAsset(item: CatalogItem, tag: String): ReleaseAsset? {
+        val names = probeExpandedAssets(item, tag)
+        val chosen = chooseExpandedAssetName(names, item.assetPattern, item.pinnedAsset)
+        if (chosen != null) {
+            val url = canonicalDownloadUrl(item.repo, tag, chosen) ?: return null
+            val size = headAsset(url)
+            if (size != null) return ReleaseAsset(chosen, size, url)
+            if (isCoolingDown()) return null
         }
+        // Last resort when the expanded-assets fragment is unavailable: try the
+        // catalogue's pinned naming convention, but only advertise it if HEAD
+        // confirms the file actually exists.
+        val guessed = guessAssetName(item, tag)?.let { name ->
+            canonicalDownloadUrl(item.repo, tag, name)?.let { url -> name to url }
+        }
+        if (guessed != null) {
+            val size = headAsset(guessed.second)
+            if (size != null) return ReleaseAsset(guessed.first, size, guessed.second)
+        }
+        return null
     }
 
     /** Parses the public `releases.atom` feed; returns null on any trouble. */
     private fun probeRss(item: CatalogItem): Release? {
         val repo = item.repo ?: return null
+        if (isCoolingDown()) return null
         var connection: HttpURLConnection? = null
         try {
             connection = (URL("https://github.com/$repo/releases.atom").openConnection()
@@ -200,19 +179,20 @@ class ReleaseRepository(context: Context) {
                 instanceFollowRedirects = true
                 setRequestProperty("Accept", "application/atom+xml")
                 // Never send If-None-Match: the feed keeps the same weak ETag
-                // across content changes, so the app could get stuck on 304
-                // forever and never see a new release. The payload is ~5 KB
-                // and isn't billed against the API budget, so always fetch it.
-                setRequestProperty("User-Agent", "AlexApps/${BuildConfig.VERSION_NAME} (+https://github.com/shahzadp)")
+                // across content changes, so the app could get stuck on 304.
+                setRequestProperty("User-Agent", userAgent())
             }
 
             val code = connection.responseCode
+            if (code == 403 || code == 429) {
+                startCooldown()
+                return null
+            }
             if (code !in 200..299) return null
 
             val body = connection.inputStream.bufferedReader().use { it.readText() }
-
             val entry = Regex("(?s)<entry>.*?</entry>").find(body)?.value ?: return null
-            val tag = Regex("releases/tag/([^\"'<]+)").find(entry)?.groupValues?.get(1)?.let { urlDecode(it) }
+            val tag = Regex("releases/tag/([^\"'<]+)").find(entry)?.groupValues?.get(1)?.let(::urlDecode)
                 ?.takeIf { it.isNotBlank() }
                 ?: return null
             val title = Regex("<title[^>]*>(.*?)</title>", RegexOption.IGNORE_CASE)
@@ -223,25 +203,51 @@ class ReleaseRepository(context: Context) {
                 .find(entry)?.groupValues?.get(1)
                 ?: Regex("(?s)<summary[^>]*>(.*?)</summary>", RegexOption.IGNORE_CASE).find(entry)?.groupValues?.get(1)
                 ?: ""
-            val asset = probeAsset(item, tag)
             return Release(
                 tag = tag,
                 title = title,
                 notes = stripHtml(notes),
                 publishedAt = updated,
-                assets = listOfNotNull(asset),
+                assets = emptyList(),
                 fetchedAt = System.currentTimeMillis(),
                 fromNetwork = true,
             )
+        } catch (_: Throwable) {
+            return null
         } finally {
             connection?.disconnect()
         }
     }
 
-    private fun probeAsset(item: CatalogItem, tag: String): ReleaseAsset? {
-        val name = guessAssetName(item, tag) ?: return null
-        val url = canonicalDownloadUrl(item.repo, tag, name) ?: return null
-        return ReleaseAsset(name, item.pinnedSize, url)
+    /** GitHub's HTML asset fragment for a tag: real filenames, no API budget. */
+    private fun probeExpandedAssets(item: CatalogItem, tag: String): List<String> {
+        val repo = item.repo ?: return emptyList()
+        if (isCoolingDown()) return emptyList()
+        var connection: HttpURLConnection? = null
+        try {
+            val encodedTag = encodePathSegment(tag)
+            connection = (URL("https://github.com/$repo/releases/expanded_assets/$encodedTag")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "text/html")
+                setRequestProperty("User-Agent", userAgent())
+            }
+            val code = connection.responseCode
+            if (code == 403 || code == 429) {
+                startCooldown()
+                return emptyList()
+            }
+            if (code !in 200..299) return emptyList()
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            return parseExpandedAssetNames(body)
+        } catch (_: Throwable) {
+            return emptyList()
+        } finally {
+            connection?.disconnect()
+        }
     }
 
     /**
@@ -263,27 +269,46 @@ class ReleaseRepository(context: Context) {
     /** True when the (possibly CDN-hosted) asset exists; HEAD with no API budget.
      *  Returns the asset's Content-Length when known, or 0 when the asset exists
      *  but the server doesn't report a size, or null when it doesn't exist. */
-    private fun headAsset(url: String): Long? = try {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"
-            connectTimeout = 12_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "AlexApps/${BuildConfig.VERSION_NAME} (+https://github.com/shahzadp)")
+    private fun headAsset(url: String): Long? {
+        if (isCoolingDown()) return null
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", userAgent())
+            }
+            when (val code = connection.responseCode) {
+                403, 429 -> {
+                    startCooldown()
+                    null
+                }
+                in 200..299 -> connection.contentLengthLong.takeIf { it > 0 } ?: 0L
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
         }
-        val code = connection.responseCode
-        val length = if (code in 200..299) connection.contentLengthLong.takeIf { it > 0 } ?: 0L else null
-        connection.disconnect()
-        length
-    } catch (_: Exception) {
-        null
     }
 
-    private fun urlDecode(value: String): String = runCatching {
-        java.net.URLDecoder.decode(value, "UTF-8")
-    }.getOrDefault(value)
+    private fun markChecked(item: CatalogItem) {
+        prefs.edit().putLong(lastFetchKey(item.id), System.currentTimeMillis()).apply()
+    }
 
-    /** Feed bodies are entity-escaped HTML; decode before stripping tags. */
+    private fun startCooldown() {
+        prefs.edit().putLong(COOLDOWN_KEY, System.currentTimeMillis() + WEB_COOLDOWN_MS).apply()
+    }
+
+    private fun isCoolingDown(): Boolean =
+        System.currentTimeMillis() < prefs.getLong(COOLDOWN_KEY, 0L)
+
+    private fun userAgent(): String =
+        "AlexApps/${BuildConfig.VERSION_NAME} (+https://github.com/shahzadp)"
+
     private fun stripHtml(raw: String): String {
         if (raw.isBlank()) return ""
         val decoded = decodeEntities(
@@ -311,7 +336,7 @@ class ReleaseRepository(context: Context) {
         .replace("&apos;", "'")
         .replace("&nbsp;", " ")
 
-    private fun store(item: CatalogItem, release: Release, etag: String?) {
+    private fun store(item: CatalogItem, release: Release) {
         val json = JSONObject().apply {
             put("tag", release.tag)
             put("title", release.title)
@@ -336,16 +361,12 @@ class ReleaseRepository(context: Context) {
         prefs.edit()
             .putString(key(item.id), json.toString())
             .putLong(lastFetchKey(item.id), release.fetchedAt)
-            .apply {
-                if (etag != null) putString(etagKey(item.id), etag)
-            }
             .apply()
     }
 
-    /** Parses the stored or network release entry; returns null on trouble. */
+    /** Parses the stored release entry; returns null on trouble. */
     private fun parseRelease(json: JSONObject, item: CatalogItem): Release {
-        // Network responses use "tag_name"; our own stored entries use "tag".
-        val tag = json.optString("tag_name").ifBlank { json.optString("tag") }
+        val tag = json.optString("tag").ifBlank { json.optString("tag_name") }
             .ifBlank { "v${item.pinnedVersion}" }
         val assetsJson = json.optJSONArray("assets") ?: JSONArray()
         val assets = buildList {
@@ -353,10 +374,7 @@ class ReleaseRepository(context: Context) {
                 val asset = assetsJson.optJSONObject(index) ?: continue
                 val name = asset.optString("name")
                 if (!name.endsWith(".apk", ignoreCase = true)) continue
-                // Network responses use browser_download_url; our own cache uses url.
-                val rawUrl = asset.optString("browser_download_url").ifBlank {
-                    asset.optString("url")
-                }.takeUnless { apiAssetsEndpoint.matches(it) }.orEmpty()
+                val rawUrl = asset.optString("url")
                 val url = if (rawUrl.startsWith("https://", ignoreCase = true) ||
                     rawUrl.startsWith("http://", ignoreCase = true)
                 ) {
@@ -381,34 +399,59 @@ class ReleaseRepository(context: Context) {
         }
         return Release(
             tag = tag,
-            title = json.optString("name").ifBlank { item.name },
-            notes = json.optString("body").orEmpty(),
-            publishedAt = json.optString("published_at").takeIf { it.isNotBlank() && it != "null" },
+            title = json.optString("title").ifBlank { json.optString("name") }.ifBlank { item.name },
+            notes = json.optString("notes").ifBlank { json.optString("body") },
+            publishedAt = json.optString("publishedAt").takeIf { it.isNotBlank() && it != "null" }
+                ?: json.optString("published_at").takeIf { it.isNotBlank() && it != "null" },
             assets = assets,
-            fetchedAt = System.currentTimeMillis(),
-            fromNetwork = true,
+            fetchedAt = json.optLong("fetchedAt", System.currentTimeMillis()),
+            fromNetwork = false,
         )
     }
 
     private fun key(id: String) = "release:$id"
-    private fun etagKey(id: String) = "etag:$id"
     private fun lastFetchKey(id: String) = "fetched:$id"
+
+    private companion object {
+        /** Back off from github.com for a while if it starts returning 403/429. */
+        const val WEB_COOLDOWN_MS = 15 * 60 * 1000L
+        const val COOLDOWN_KEY = "web_cooldown_until"
+    }
 }
 
 internal fun canonicalDownloadUrl(repo: String?, tag: String, name: String): String? {
     if (repo.isNullOrBlank() || tag.isBlank()) return null
-    val encoded = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-    return "https://github.com/$repo/releases/download/$tag/$encoded"
+    return "https://github.com/$repo/releases/download/${encodePathSegment(tag)}/${encodePathSegment(name)}"
 }
 
-/** The REST endpoint for an asset's JSON descriptor — never a browser download URL. */
-private val apiAssetsEndpoint =
-    Regex("^https?://api\\.github\\.com/repos/[^/]+/[^/]+/releases/assets/\\d+$")
+internal fun encodePathSegment(value: String): String =
+    URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+internal fun urlDecode(value: String): String = runCatching {
+    java.net.URLDecoder.decode(value, "UTF-8")
+}.getOrDefault(value)
 
+/** Extracts decoded APK filenames from GitHub's expanded-assets HTML fragment. */
+internal fun parseExpandedAssetNames(html: String): List<String> {
+    val href = Regex("""(?i)href=["']([^"']*?/releases/download/[^/]+/[^"']+?\.apk)["']""")
+    return href.findAll(html)
+        .map { urlDecode(it.groupValues[1].substringAfterLast('/')) }
+        .toList()
+}
 
-
-
-
-
-
+/** Prefers the catalogue's pattern, then the pinned filename, then any APK. */
+internal fun chooseExpandedAssetName(
+    names: List<String>,
+    assetPattern: Regex?,
+    pinnedAsset: String?,
+): String? {
+    val apks = names.filter { it.endsWith(".apk", ignoreCase = true) }.distinct()
+    if (apks.isEmpty()) return null
+    if (assetPattern != null) {
+        apks.firstOrNull(assetPattern::matches)?.let { return it }
+    }
+    if (pinnedAsset != null) {
+        apks.firstOrNull { it.equals(pinnedAsset, ignoreCase = true) }?.let { return it }
+    }
+    return apks.firstOrNull()
+}
